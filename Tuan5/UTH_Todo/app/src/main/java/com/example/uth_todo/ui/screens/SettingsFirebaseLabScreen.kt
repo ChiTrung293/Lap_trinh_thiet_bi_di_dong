@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.uth_todo.ui.components.GoogleSignInButton
+import com.example.uth_todo.ui.components.GuestNameDialog
+import com.example.uth_todo.ui.components.rememberGoogleSignInTrigger
 import com.example.uth_todo.ui.theme.AvatarBg
 import com.example.uth_todo.ui.theme.AvatarText
 import com.example.uth_todo.ui.viewmodel.MainViewModel
@@ -35,12 +39,31 @@ import com.example.uth_todo.ui.viewmodel.MainViewModel
 fun SettingsFirebaseLabScreen(
     viewModel: MainViewModel,
     onSignOut: () -> Unit,
+    onOpenAuthScreen: () -> Unit = {},
     onSyncApiToFirebase: () -> Unit = {}
 ) {
     val userState by viewModel.userUiState.collectAsState()
     val primaryColor by viewModel.primaryThemeColor.collectAsState()
     val isDarkTheme by viewModel.isDarkTheme.collectAsState()
     val context = LocalContext.current
+
+    var isGoogleLoading by remember { mutableStateOf(false) }
+    var googleErrorMessage by remember { mutableStateOf<String?>(null) }
+    var showAddGoogleAccountAction by remember { mutableStateOf(false) }
+    var showEditGuestNameDialog by remember { mutableStateOf(false) }
+
+    val triggerGoogleSignIn = rememberGoogleSignInTrigger(
+        viewModel = viewModel,
+        onLoadingChange = { isGoogleLoading = it },
+        onSuccess = {
+            googleErrorMessage = null
+            showAddGoogleAccountAction = false
+        },
+        onError = { msg, needsAddAccount ->
+            googleErrorMessage = msg
+            showAddGoogleAccountAction = needsAddAccount
+        }
+    )
 
     val backgroundColor = MaterialTheme.colorScheme.background
     val surfaceColor = MaterialTheme.colorScheme.surface
@@ -105,18 +128,122 @@ fun SettingsFirebaseLabScreen(
 
                     Spacer(modifier = Modifier.width(14.dp))
 
-                    Column {
-                        Text(
-                            text = "Tài khoản: ${userState.displayName}",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            color = onSurfaceColor
-                        )
-                        Text(
-                            text = "UID: ${userState.user?.uid ?: "Khách/Guest"}",
-                            fontSize = 12.sp,
-                            color = mutedColor
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = userState.displayName,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = onSurfaceColor
+                            )
+                            if (userState.isAnonymous && !userState.isGoogleSignedIn) {
+                                IconButton(
+                                    onClick = { showEditGuestNameDialog = true },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Đổi tên tạm thời",
+                                        tint = primaryColor,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        when {
+                            userState.isGoogleSignedIn -> {
+                                Surface(
+                                    color = Color(0xFF16A34A).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Đã liên kết Google",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF16A34A),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (!userState.email.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = userState.email!!,
+                                        fontSize = 12.sp,
+                                        color = mutedColor
+                                    )
+                                }
+                            }
+                            userState.isAnonymous -> {
+                                Text(
+                                    text = "Chế độ Khách (Guest)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = mutedColor
+                                )
+                                Text(
+                                    text = "Đăng nhập Google để đồng bộ hồ sơ",
+                                    fontSize = 11.sp,
+                                    color = mutedColor
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = userState.email ?: "UID: ${userState.user?.uid ?: "UTH"}",
+                                    fontSize = 12.sp,
+                                    color = mutedColor
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!userState.isGoogleSignedIn) {
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    GoogleSignInButton(
+                        text = "Đăng nhập bằng tài khoản Google",
+                        isLoading = isGoogleLoading,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            googleErrorMessage = null
+                            showAddGoogleAccountAction = false
+                            triggerGoogleSignIn()
+                        }
+                    )
+
+                    if (googleErrorMessage != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = googleErrorMessage!!,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                if (showAddGoogleAccountAction) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = { viewModel.authManager.openAddGoogleAccountSettings(context) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Thêm tài khoản Google trên thiết bị",
+                                            fontSize = 12.sp,
+                                            color = primaryColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -130,11 +257,17 @@ fun SettingsFirebaseLabScreen(
                         Text("Đổi Ảnh Đại Diện")
                     }
 
-                    OutlinedButton(onClick = {
-                        viewModel.signOut()
-                        onSignOut()
-                    }) {
-                        Text("Đăng Xuất", color = Color.Red)
+                    if (userState.isAnonymous && !userState.isGoogleSignedIn) {
+                        OutlinedButton(onClick = onOpenAuthScreen) {
+                            Text("Tài khoản khác", color = primaryColor)
+                        }
+                    } else {
+                        OutlinedButton(onClick = {
+                            viewModel.signOut(context)
+                            onSignOut()
+                        }) {
+                            Text("Đăng Xuất", color = Color.Red)
+                        }
                     }
                 }
             }
@@ -349,5 +482,20 @@ fun SettingsFirebaseLabScreen(
         }
 
         Spacer(modifier = Modifier.height(80.dp))
+    }
+
+    if (showEditGuestNameDialog) {
+        GuestNameDialog(
+            initialName = if (userState.hasGuestName) userState.displayName else "",
+            title = "Đổi tên tạm thời",
+            subtitle = "Nhập tên gọi tạm thời hiển thị trong chế độ Khách",
+            confirmButtonText = "Lưu tên",
+            onDismiss = { showEditGuestNameDialog = false },
+            onConfirm = { newName ->
+                if (viewModel.updateGuestDisplayName(newName)) {
+                    showEditGuestNameDialog = false
+                }
+            }
+        )
     }
 }

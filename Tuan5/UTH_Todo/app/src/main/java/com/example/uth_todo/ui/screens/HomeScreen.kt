@@ -27,8 +27,8 @@ import com.example.uth_todo.ui.viewmodel.HomeViewModel
 @Composable
 fun HomeScreen(
     homeViewModel: HomeViewModel = viewModel(),
-    displayName: String = "Minh Anh",
-    avatarLetter: String = "MA",
+    displayName: String = "Khách",
+    avatarLetter: String = "K",
     photoUrl: String? = null,
     hasNotification: Boolean = true,
     onAvatarClick: () -> Unit = {},

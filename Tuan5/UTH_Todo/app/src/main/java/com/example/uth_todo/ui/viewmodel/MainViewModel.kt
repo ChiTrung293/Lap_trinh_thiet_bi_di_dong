@@ -3,6 +3,7 @@ package com.example.uth_todo.ui.viewmodel
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.compose.ui.graphics.Color
@@ -16,6 +17,7 @@ import com.example.uth_todo.data.model.Task
 import com.example.uth_todo.data.model.TaskItem
 import com.example.uth_todo.ui.theme.PrimaryBlue
 import com.google.firebase.auth.FirebaseUser
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.userProfileChangeRequest
 import com.google.firebase.crashlytics.FirebaseCrashlytics
 import com.google.firebase.database.DataSnapshot
@@ -36,10 +38,14 @@ import java.io.FileOutputStream
 
 data class UserUiState(
     val user: FirebaseUser? = null,
-    val displayName: String = "Minh Anh",
-    val initials: String = "MA",
+    val displayName: String = FirebaseAuthManager.DEFAULT_GUEST_NAME,
+    val email: String? = null,
+    val initials: String = FirebaseAuthManager.DEFAULT_GUEST_INITIALS,
     val photoUrl: String? = null,
-    val isLoggedIn: Boolean = false
+    val isLoggedIn: Boolean = false,
+    val isAnonymous: Boolean = true,
+    val isGoogleSignedIn: Boolean = false,
+    val hasGuestName: Boolean = false
 )
 
 class MainViewModel(
@@ -49,6 +55,7 @@ class MainViewModel(
     private companion object {
         const val PREFS_NAME = "uth_user_prefs"
         const val KEY_LOCAL_AVATAR_PATH = "local_avatar_path"
+        const val KEY_GUEST_TEMP_NAME = "guest_temp_name"
     }
 
     val authManager = FirebaseAuthManager()
@@ -57,7 +64,7 @@ class MainViewModel(
     val remoteConfigManager = FirebaseRemoteConfigManager()
     var analyticsLogger: FirebaseAnalyticsLogger? = appContext?.let { FirebaseAnalyticsLogger(it) }
 
-    private val _userUiState = MutableStateFlow(UserUiState(photoUrl = loadSavedLocalAvatarUri()))
+    private val _userUiState = MutableStateFlow(buildUserUiState(authManager.currentUser))
     val userUiState: StateFlow<UserUiState> = _userUiState.asStateFlow()
 
     private val _tasks = MutableStateFlow<List<TaskItem>>(taskRepository.getSeedTasks())
@@ -102,11 +109,16 @@ class MainViewModel(
         fetchRemoteConfig(notifyUser = false)
     }
 
-    private fun loadSavedLocalAvatarUri(): String? {
+    private fun avatarPrefsKey(uid: String?): String = "${KEY_LOCAL_AVATAR_PATH}_${uid ?: "guest"}"
+
+    private fun safeUidPrefix(uid: String?): String =
+        (uid ?: "guest").replace(Regex("[^a-zA-Z0-9_-]"), "_")
+
+    private fun loadSavedLocalAvatarUri(uid: String?): String? {
         val ctx = appContext ?: return null
         return try {
             val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val path = prefs.getString(KEY_LOCAL_AVATAR_PATH, null) ?: return null
+            val path = prefs.getString(avatarPrefsKey(uid), null) ?: return null
             val file = File(path)
             if (file.exists()) file.toURI().toString() else null
         } catch (_: Exception) {
@@ -114,15 +126,16 @@ class MainViewModel(
         }
     }
 
-    private fun saveLocalAvatarFile(sourceUri: Uri): String? {
+    private fun saveLocalAvatarFile(sourceUri: Uri, uid: String?): String? {
         val ctx = appContext ?: return null
         return try {
-            // Xóa ảnh avatar cục bộ cũ để tránh tích tụ file và làm mới cache Coil
+            val prefix = "user_avatar_${safeUidPrefix(uid)}_"
+            // Xóa ảnh avatar cục bộ cũ của tài khoản hiện tại để tránh tích tụ file
             ctx.filesDir.listFiles { _, name ->
-                name.startsWith("user_avatar_") && name.endsWith(".jpg")
+                name.startsWith(prefix) && name.endsWith(".jpg")
             }?.forEach { it.delete() }
 
-            val targetFile = File(ctx.filesDir, "user_avatar_${System.currentTimeMillis()}.jpg")
+            val targetFile = File(ctx.filesDir, "${prefix}${System.currentTimeMillis()}.jpg")
             ctx.contentResolver.openInputStream(sourceUri)?.use { input ->
                 FileOutputStream(targetFile).use { output ->
                     input.copyTo(output)
@@ -132,7 +145,7 @@ class MainViewModel(
 
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
-                .putString(KEY_LOCAL_AVATAR_PATH, targetFile.absolutePath)
+                .putString(avatarPrefsKey(uid), targetFile.absolutePath)
                 .apply()
 
             targetFile.toURI().toString()
@@ -141,23 +154,76 @@ class MainViewModel(
         }
     }
 
+    private fun loadGuestTempName(): String? {
+        val ctx = appContext ?: return null
+        return try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            FirebaseAuthManager.normalizeGuestName(prefs.getString(KEY_GUEST_TEMP_NAME, null))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveGuestTempName(name: String) {
+        val ctx = appContext ?: return
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_GUEST_TEMP_NAME, name)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun clearGuestTempName() {
+        val ctx = appContext ?: return
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_GUEST_TEMP_NAME)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
+    private fun buildUserUiState(user: FirebaseUser?): UserUiState {
+        if (user == null) {
+            return UserUiState()
+        }
+        val isAnon = user.isAnonymous
+        val rawDisplayName = if (isAnon) {
+            loadGuestTempName() ?: FirebaseAuthManager.normalizeGuestName(user.displayName)
+        } else {
+            user.displayName
+        }
+        val displayName = FirebaseAuthManager.computeDisplayName(rawDisplayName, user.email)
+        val initials = FirebaseAuthManager.computeInitials(rawDisplayName, user.email)
+        val email = authManager.getCurrentEmail(user)
+        val isGoogle = authManager.isUserGoogleSignedIn(user)
+        val hasGuestName = !isAnon || !rawDisplayName.isNullOrBlank()
+        val remotePhoto = user.photoUrl?.toString()?.takeIf { it.isNotBlank() }
+        val uidLocalPhoto = loadSavedLocalAvatarUri(user.uid)
+        val resolvedPhotoUrl = uidLocalPhoto ?: remotePhoto
+
+        return UserUiState(
+            user = user,
+            displayName = displayName,
+            email = email,
+            initials = initials,
+            photoUrl = resolvedPhotoUrl,
+            isLoggedIn = true,
+            isAnonymous = isAnon,
+            isGoogleSignedIn = isGoogle,
+            hasGuestName = hasGuestName
+        )
+    }
+
+    fun refreshUserState(user: FirebaseUser? = authManager.currentUser) {
+        _userUiState.value = buildUserUiState(user)
+    }
+
     private fun observeUserAndTasks() {
         viewModelScope.launch {
             authManager.userFlow.collect { user ->
-                val displayName = authManager.getCurrentDisplayName()
-                val initials = authManager.getCurrentUserInitials()
-                val remotePhoto = user?.photoUrl?.toString()?.takeIf { it.isNotBlank() }
-                val persistedLocal = loadSavedLocalAvatarUri()
-                val currentPhoto = _userUiState.value.photoUrl
-                val resolvedPhotoUrl = remotePhoto ?: persistedLocal ?: currentPhoto
-
-                _userUiState.value = UserUiState(
-                    user = user,
-                    displayName = displayName,
-                    initials = initials,
-                    photoUrl = resolvedPhotoUrl,
-                    isLoggedIn = user != null
-                )
+                _userUiState.value = buildUserUiState(user)
 
                 if (user != null) {
                     analyticsLogger?.setUserId(user.uid)
@@ -420,7 +486,8 @@ class MainViewModel(
     }
 
     fun uploadAvatar(imageUri: Uri) {
-        val localUri = saveLocalAvatarFile(imageUri) ?: imageUri.toString()
+        val currentUid = _userUiState.value.user?.uid
+        val localUri = saveLocalAvatarFile(imageUri, currentUid) ?: imageUri.toString()
         _userUiState.value = _userUiState.value.copy(photoUrl = localUri)
         _snackbarEvents.trySend("Đã cập nhật ảnh đại diện!")
 
@@ -459,6 +526,77 @@ class MainViewModel(
         throw RuntimeException("UTH SmartTasks: Test Fatal Crash for Firebase Crashlytics Lab!")
     }
 
+    fun ensureSignedInIfNeeded() {
+        if (authManager.currentUser == null) {
+            signInAnonymously { _, _ -> }
+        }
+    }
+
+    fun onGoogleSignInSuccess(user: FirebaseUser? = authManager.currentUser) {
+        val activeUser = user ?: authManager.currentUser
+        refreshUserState(activeUser)
+        analyticsLogger?.logLogin("google")
+        syncFcmToken(notifyUser = false)
+        _snackbarEvents.trySend(
+            "Đăng nhập Google thành công: ${authManager.getCurrentDisplayName(activeUser)}"
+        )
+    }
+
+    fun signInWithGoogleCredentialManager(
+        context: Context,
+        onOutcome: (GoogleSignInOutcome) -> Unit
+    ) {
+        authManager.signInWithGoogleCredentialManager(context, viewModelScope) { outcome ->
+            if (outcome is GoogleSignInOutcome.Success) {
+                onGoogleSignInSuccess(outcome.user)
+            }
+            onOutcome(outcome)
+        }
+    }
+
+    fun handleLegacyGoogleSignInResult(
+        data: Intent?,
+        onOutcome: (GoogleSignInOutcome) -> Unit
+    ) {
+        authManager.handleLegacyGoogleSignInResult(data) { outcome ->
+            if (outcome is GoogleSignInOutcome.Success) {
+                onGoogleSignInSuccess(outcome.user)
+            }
+            onOutcome(outcome)
+        }
+    }
+
+    fun signInAsGuest(rawName: String, onComplete: (Boolean, String?) -> Unit) {
+        val cleanName = FirebaseAuthManager.normalizeGuestName(rawName)
+        if (cleanName == null) {
+            onComplete(false, "Vui lòng nhập tên gọi tạm thời")
+            return
+        }
+        saveGuestTempName(cleanName)
+        authManager.signInAnonymouslyWithName(cleanName) { success, error ->
+            if (success) {
+                refreshUserState(authManager.currentUser)
+                analyticsLogger?.logLogin("anonymous")
+                _snackbarEvents.trySend("Xin chào $cleanName!")
+                onComplete(true, null)
+            } else {
+                if (authManager.currentUser == null) {
+                    clearGuestTempName()
+                }
+                onComplete(false, error)
+            }
+        }
+    }
+
+    fun updateGuestDisplayName(rawName: String): Boolean {
+        val cleanName = FirebaseAuthManager.normalizeGuestName(rawName) ?: return false
+        saveGuestTempName(cleanName)
+        authManager.updateDisplayName(cleanName)
+        refreshUserState(authManager.currentUser)
+        _snackbarEvents.trySend("Đã đổi tên tạm thời thành $cleanName")
+        return true
+    }
+
     fun signInAnonymously(onComplete: (Boolean, String?) -> Unit) {
         authManager.signInAnonymously { success, error ->
             if (success) analyticsLogger?.logLogin("anonymous")
@@ -466,7 +604,20 @@ class MainViewModel(
         }
     }
 
-    fun signOut() {
-        authManager.signOut()
+    fun signOut(context: Context? = null) {
+        val currentUser = _userUiState.value.user ?: authManager.currentUser
+        val ctx = context ?: appContext
+        clearGuestTempName()
+        if (ctx != null && currentUser?.isAnonymous == true) {
+            try {
+                ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(avatarPrefsKey(currentUser.uid))
+                    .remove(KEY_LOCAL_AVATAR_PATH)
+                    .apply()
+            } catch (_: Exception) {}
+        }
+        authManager.signOut(ctx, viewModelScope)
+        _userUiState.value = UserUiState()
     }
 }

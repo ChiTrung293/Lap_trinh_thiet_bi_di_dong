@@ -19,6 +19,7 @@ import com.example.uth_todo.data.model.TaskItem
 import com.example.uth_todo.data.repository.TaskRepository
 import com.example.uth_todo.ui.components.AddTaskBottomSheet
 import com.example.uth_todo.ui.components.BottomBarWithFab
+import com.example.uth_todo.ui.components.GuestNameDialog
 import com.example.uth_todo.ui.screens.*
 import com.example.uth_todo.ui.theme.UTH_TodoTheme
 import com.example.uth_todo.ui.viewmodel.AddEditTaskViewModel
@@ -90,14 +91,11 @@ class MainActivity : ComponentActivity() {
             var selectedDetailTask by remember { mutableStateOf<Pair<Int, String>?>(null) }
             var showAddEditScreen by remember { mutableStateOf(false) }
 
-            var showAuthScreen by remember { mutableStateOf(false) }
+            var showAuthScreen by remember { mutableStateOf(!userState.isLoggedIn) }
 
-            // Xin quyền thông báo an toàn và tự động đăng nhập Khách nếu chưa đăng nhập
+            // Chỉ xin quyền thông báo an toàn; không tự đăng nhập Khách âm thầm để luôn hỏi tên tạm hoặc chọn Google
             LaunchedEffect(Unit) {
                 checkNotificationPermission()
-                if (!userState.isLoggedIn) {
-                    viewModel.signInAnonymously { _, _ -> }
-                }
             }
 
             // Xử lý Deep Link mở trực tiếp màn hình Chi tiết Task hoặc Firebase Task
@@ -131,9 +129,14 @@ class MainActivity : ComponentActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     when {
-                        showAuthScreen && !userState.isLoggedIn -> {
+                        showAuthScreen -> {
+                            if (userState.isLoggedIn) {
+                                BackHandler { showAuthScreen = false }
+                            }
                             AuthScreen(
                                 viewModel = viewModel,
+                                canDismiss = userState.isLoggedIn,
+                                onDismiss = { showAuthScreen = false },
                                 onAuthSuccess = { showAuthScreen = false }
                             )
                         }
@@ -215,6 +218,7 @@ class MainActivity : ComponentActivity() {
                                         3 -> SettingsFirebaseLabScreen(
                                             viewModel = viewModel,
                                             onSignOut = { showAuthScreen = true },
+                                            onOpenAuthScreen = { showAuthScreen = true },
                                             onSyncApiToFirebase = { viewModel.syncApiTasksToFirebase(apiTasks) }
                                         )
                                     }
@@ -232,6 +236,19 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onDeleteTask = { taskId ->
                                             viewModel.deleteTask(taskId)
+                                        }
+                                    )
+                                }
+
+                                // Fallback nếu thiết bị nâng cấp từ phiên ẩn danh cũ chưa có tên tạm thời
+                                if (userState.isLoggedIn && userState.isAnonymous && !userState.hasGuestName) {
+                                    GuestNameDialog(
+                                        dismissible = false,
+                                        secondaryActionText = "Đăng nhập tài khoản khác",
+                                        onSecondaryAction = { showAuthScreen = true },
+                                        onDismiss = {},
+                                        onConfirm = { guestName ->
+                                            viewModel.updateGuestDisplayName(guestName)
                                         }
                                     )
                                 }
