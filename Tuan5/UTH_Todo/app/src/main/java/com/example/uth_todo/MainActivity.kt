@@ -25,6 +25,7 @@ import com.example.uth_todo.ui.theme.UTH_TodoTheme
 import com.example.uth_todo.ui.viewmodel.AddEditTaskViewModel
 import com.example.uth_todo.ui.viewmodel.HomeViewModel
 import com.example.uth_todo.ui.viewmodel.MainViewModel
+import com.example.uth_todo.ui.viewmodel.NotificationViewModel
 import com.example.uth_todo.ui.viewmodel.TaskDetailViewModel
 import com.example.uth_todo.ui.viewmodel.TaskListViewModel
 import kotlinx.coroutines.launch
@@ -51,12 +52,15 @@ class MainActivity : ComponentActivity() {
             val taskListViewModel = remember { TaskListViewModel(taskRepository) }
             val addEditTaskViewModel = remember { AddEditTaskViewModel(taskRepository) }
             val taskDetailViewModel = remember { TaskDetailViewModel(taskRepository) }
+            val notificationViewModel = remember {
+                NotificationViewModel(autoStartCountdown = false)
+            }
 
             val userState by viewModel.userUiState.collectAsState()
             val selectedTab by viewModel.selectedTab.collectAsState()
             val tasks by viewModel.tasks.collectAsState()
             val apiTasks by taskRepository.tasks.collectAsState()
-            val notifications by viewModel.notifications.collectAsState()
+            val notifications by notificationViewModel.notifications.collectAsState()
             val primaryColor by viewModel.primaryThemeColor.collectAsState()
             val isDarkTheme by viewModel.isDarkTheme.collectAsState()
 
@@ -214,7 +218,16 @@ class MainActivity : ComponentActivity() {
                                                 selectedDetailTask = apiTask.id to "Danh sách"
                                             }
                                         )
-                                        2 -> NotificationScreen(viewModel = viewModel)
+                                        2 -> NotificationScreen(
+                                            notificationViewModel = notificationViewModel,
+                                            onAddTaskClick = {
+                                                addEditTaskViewModel.initForCreate()
+                                                showAddEditScreen = true
+                                            },
+                                            onReminderSettingsClick = {
+                                                viewModel.setSelectedTab(3)
+                                            }
+                                        )
                                         3 -> SettingsFirebaseLabScreen(
                                             viewModel = viewModel,
                                             onSignOut = { showAuthScreen = true },
